@@ -1,0 +1,164 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Toothed sphere simulation</title>
+<meta name="claude:search" content="An interactive 3D simulation that takes a bicycle chainring and sweeps it 360 degrees around the X, Y and Z axes until its teeth cover a sphere. Choose ring copies, a smooth sweep or separate teeth, scrub the angle, change the tooth count, and drag to look around. Steel shapes and a red moving ring on a celeste green ground. Also: gear ball, spiky sphere, surface of revolution.">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@100..125,400..700&display=swap">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#93d8c8,#0d3430);--ink:light-dark(#0c2623,#e4f6f1);--panel:light-dark(#f7fbfa,#071f1c);--line:light-dark(#0c262340,#e4f6f140);--hot:light-dark(#c92c10,#ff6a4a);--on:light-dark(#fff,#071f1c)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.45 Archivo,system-ui,sans-serif;display:flex;flex-direction:column;overflow-x:clip}
+header{padding:18px max(4vw,16px) 0}
+h1{font-size:clamp(28px,4.4vw,46px);line-height:1.05;font-stretch:115%;font-weight:700;margin:0}
+header p{margin:6px 0 0;max-width:62ch}
+#stage{flex:1 1 300px;min-height:300px;position:relative}
+canvas{position:absolute;inset:0;width:100%;height:100%;display:block;touch-action:none;cursor:grab}
+canvas:active{cursor:grabbing}
+#msg{position:absolute;inset:0;display:grid;place-items:center;padding:16px;text-align:center}
+#msg[hidden]{display:none}
+form{background:var(--panel);padding:14px max(4vw,16px) 18px;display:grid;gap:12px}
+.row{display:flex;flex-wrap:wrap;gap:12px 24px;align-items:center}
+.seg{display:flex;gap:6px;border:0;padding:0;margin:0}
+.seg label{position:relative}
+.seg input{position:absolute;inset:0;opacity:0;width:100%;height:100%;margin:0;cursor:pointer}
+.seg span,button{display:grid;place-items:center;min-height:44px;min-width:44px;padding:0 14px;border:1.5px solid var(--ink);border-radius:8px;font:600 15px Archivo,system-ui,sans-serif;background:none;color:var(--ink);white-space:nowrap}
+.seg :checked+span{background:var(--ink);color:var(--panel)}
+button{background:var(--hot);border-color:var(--hot);color:var(--on);min-width:92px;cursor:pointer}
+:focus-visible,.seg :focus-visible+span{outline:3px solid var(--hot);outline-offset:2px}
+.sl{display:grid;grid-template-columns:auto minmax(90px,1fr) 3.2em;gap:10px;align-items:center;flex:1 1 240px}
+.sl[hidden]{display:none}
+input[type=range]{width:100%;height:44px;accent-color:var(--hot);margin:0}
+output{font-weight:600;font-variant-numeric:tabular-nums;text-align:right}
+@media(max-width:480px){.seg span{padding:0 10px;font-size:14px}}
+</style></head><body>
+<header><h1>Toothed sphere</h1><p id="note">One bicycle chainring, turned around three axes until its teeth face every direction.</p></header>
+<div id="stage"><canvas id="c" aria-label="3D toothed sphere. Drag to look around, scroll or pinch to zoom."></canvas><p id="msg">Loading the 3D view…</p></div>
+<form id="f">
+<div class="row"><button type="button" id="play">Pause</button>
+<label class="sl"><span>Turn</span><input type="range" id="turn" min="0" max="360" step="1" value="50"><output id="turnO"></output></label></div>
+<div class="row">
+<fieldset class="seg" id="views" aria-label="Shape"><label><input type="radio" name="view" id="v-rings" value="rings" checked><span>Ring copies</span></label><label><input type="radio" name="view" id="v-sweep" value="sweep"><span>Smooth sweep</span></label><label><input type="radio" name="view" id="v-teeth" value="teeth"><span>Teeth only</span></label></fieldset>
+<fieldset class="seg" id="axes" aria-label="Turn around"><label><input type="checkbox" id="ax0" checked><span>X</span></label><label><input type="checkbox" id="ax1" checked><span>Y</span></label><label><input type="checkbox" id="ax2" checked><span>Z</span></label></fieldset>
+</div>
+<div class="row">
+<label class="sl"><span>Teeth on ring</span><input type="range" id="teeth" min="10" max="60" step="2" value="32"><output id="teethO"></output></label>
+<label class="sl" id="gapL"><span>Copy every</span><input type="range" id="gap" min="5" max="45" step="5" value="15"><output id="gapO"></output></label>
+</div></form>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+<script>
+{
+const $=i=>document.getElementById(i), T=window.THREE, PI=Math.PI;
+const NOTES={
+ rings:'A copy of the chainring is left behind at every step. The red rings are the ones still turning.',
+ sweep:'The ring leaves a continuous trail, so its teeth blur into ridges, like clay on a wheel.',
+ teeth:'Separate teeth spread evenly over a sphere, each appearing as a turning ring passes it.'};
+const start=(saved={})=>{
+ for(const k of['turn','teeth','gap'])if(saved[k])$(k).value=saved[k];
+ if(saved.view)$('v-'+saved.view).checked=true;
+ if(saved.axes)saved.axes.forEach((v,i)=>$('ax'+i).checked=v);
+ const still=matchMedia('(prefers-reduced-motion: reduce)').matches;
+ let turn=+$('turn').value, playing=saved.playing??!still;
+ if(still&&!saved.turn)turn=360;
+ const canvas=$('c'), stage=$('stage');
+ const R=new T.WebGLRenderer({canvas,antialias:true,alpha:true});
+ R.setPixelRatio(Math.min(devicePixelRatio,2)); R.outputEncoding=T.sRGBEncoding;
+ const S=new T.Scene(), cam=new T.PerspectiveCamera(32,1,.1,50);
+ cam.position.set(2.6,1.9,3.6);
+ const orb=new T.OrbitControls(cam,canvas);
+ orb.enableDamping=true; orb.enablePan=false; orb.minDistance=1.8; orb.maxDistance=12; orb.autoRotateSpeed=1.2;
+ S.add(new T.HemisphereLight(0xffffff,0x35605a,.75));
+ const key=new T.DirectionalLight(0xffffff,.85); key.position.set(3,5,4);
+ cam.add(key); S.add(cam);
+ const steel=new T.MeshStandardMaterial({color:0xc3cdd0,metalness:.25,roughness:.38,side:T.DoubleSide});
+ const red=new T.MeshStandardMaterial({color:0xe23a1a,roughness:.45,side:T.DoubleSide});
+ steel.color.convertSRGBToLinear(); red.color.convertSRGBToLinear();
+ // Cyclic turn: local x -> y -> z -> x. Local x is always the axis being turned around.
+ const Q=new T.Quaternion(.5,.5,.5,.5);
+ const frames=[new T.Quaternion(),Q.clone(),Q.clone().multiply(Q)];
+ const inv=frames.map(q=>q.clone().invert()), X=new T.Vector3(1,0,0);
+ const groups=frames.map(q=>{const g=new T.Group();g.quaternion.copy(q);S.add(g);return g});
+ let copies=[],leads=[],sweeps=[],pins,pts=[],old=[];
+ const height=n=>Math.min(.28,3/n);
+ const radius=(a,n)=>1+height(n)*Math.pow((1+Math.cos(a*n))/2,1.25);
+ function build(){
+  old.forEach(g=>g.dispose()); old=[];
+  groups.forEach(g=>g.clear()); if(pins)S.remove(pins);
+  copies=[];leads=[];sweeps=[];
+  const n=+$('teeth').value, h=height(n);
+  // The chainring: toothed outline with a round hole
+  const m=n*14, out=[];
+  for(let i=0;i<m;i++){const a=i/m*2*PI,r=radius(a,n);out.push(new T.Vector2(r*Math.cos(a),r*Math.sin(a)))}
+  const sh=new T.Shape(out), hole=new T.Path(); hole.absarc(0,0,.88,0,2*PI,true); sh.holes.push(hole);
+  const d=.035, ring=new T.ExtrudeGeometry(sh,{depth:d,bevelEnabled:false,curveSegments:64}); ring.translate(0,0,-d/2);
+  // The same outline spun into a surface
+  const half=[]; for(let i=0;i<=n*8;i++){const a=i/(n*8)*PI,r=radius(a,n);half.push(new T.Vector2(Math.max(0,r*Math.sin(a)),r*Math.cos(a)))}
+  const lathe=new T.LatheGeometry(half,90,0,PI); lathe.applyMatrix4(new T.Matrix4().makeRotationFromQuaternion(Q.clone().invert()));
+  old.push(ring,lathe);
+  groups.forEach((g,i)=>{
+   const c=new T.InstancedMesh(ring,steel,37); c.frustumCulled=false; copies.push(c);
+   const l=new T.Mesh(ring,red); l.scale.setScalar(1.006); leads.push(l);
+   const lg=lathe.clone(); old.push(lg);
+   const a=new T.Mesh(lg,steel), b=new T.Mesh(lg,steel); b.rotation.x=PI; sweeps.push([a,b]);
+   g.add(c,l,a,b);
+  });
+  // Even spread of single teeth, at the ring's own spacing
+  const count=Math.round(n*n/PI), w=2*PI/n*.5, prof=[];
+  for(let i=0;i<=12;i++){const t=i/12;prof.push(new T.Vector2(w*Math.acos(2*Math.pow(t,1/1.25)-1)/PI,h*t))}
+  const tooth=new T.LatheGeometry(prof,14), ball=new T.SphereGeometry(1.004,64,40); old.push(tooth,ball);
+  pins=new T.InstancedMesh(tooth,steel,count); pins.frustumCulled=false; pins.add(new T.Mesh(ball,steel)); S.add(pins);
+  pts=[]; const up=new T.Vector3(0,1,0), one=new T.Vector3(1,1,1);
+  for(let i=0;i<count;i++){
+   const y=1-(2*i+1)/count, r=Math.sqrt(1-y*y), a=i*PI*(3-Math.sqrt(5));
+   const p=new T.Vector3(r*Math.cos(a),y,r*Math.sin(a));
+   const az=inv.map(q=>{const l=p.clone().applyQuaternion(q);return((Math.atan2(l.z,l.y)%PI)+PI)%PI});
+   pts.push({az,mat:new T.Matrix4().compose(p,new T.Quaternion().setFromUnitVectors(up,p),one)});
+  }
+ }
+ function pose(){
+  const view=document.querySelector('[name=view]:checked').value, on=[0,1,2].map(i=>$('ax'+i).checked);
+  const th=turn*PI/180, gap=+$('gap').value, M=new T.Matrix4();
+  // A ring's two halves meet the far side at 180°, so later copies would sit exactly on earlier ones
+  const seen=Math.min(turn,180);
+  groups.forEach((g,i)=>{
+   g.visible=on[i];
+   let k=0; for(let a=0;a<=seen&&a<180;a+=gap)copies[i].setMatrixAt(k++,M.makeRotationX(a*PI/180));
+   copies[i].count=k; copies[i].instanceMatrix.needsUpdate=true; copies[i].visible=view==='rings';
+   leads[i].rotation.x=th; leads[i].visible=turn<360;
+   sweeps[i].forEach(s=>{s.visible=view==='sweep';const ix=s.geometry.index.count;s.geometry.setDrawRange(0,Math.floor(seen/2)*ix/90)});
+  });
+  pins.visible=view==='teeth';
+  if(pins.visible){let k=0;for(const p of pts)if(turn>=180||on.some((o,i)=>o&&p.az[i]<=th))pins.setMatrixAt(k++,p.mat);pins.count=k;pins.instanceMatrix.needsUpdate=true}
+  $('turn').value=turn; $('turnO').textContent=Math.round(turn)+'°';
+  $('teethO').textContent=$('teeth').value; $('gapO').textContent=gap+'°';
+  $('gapL').hidden=view!=='rings'; $('note').textContent=NOTES[view];
+  $('play').textContent=playing?'Pause':turn>=360?'Replay':'Play';
+ }
+ $('play').onclick=()=>{if(!playing&&turn>=360)turn=0;playing=!playing;pose()};
+ $('f').onsubmit=e=>e.preventDefault();
+ $('f').oninput=e=>{
+  const t=e.target;
+  if(t.id==='turn'){turn=+t.value;playing=false}
+  if(t.id==='teeth')build();
+  if(t.id.startsWith('ax')&&![0,1,2].some(i=>$('ax'+i).checked))t.checked=true;
+  pose();
+ };
+ const fit=()=>{const w=stage.clientWidth,h=stage.clientHeight;R.setSize(w,h,false);cam.aspect=w/h;cam.fov=w<h?2*Math.atan(Math.tan(16*PI/180)*h/w)*180/PI:32;cam.updateProjectionMatrix()};
+ const ro=new ResizeObserver(fit); ro.observe(stage);
+ build();fit();pose();$('msg').hidden=true;
+ let last=performance.now();
+ const frame=now=>{
+  const dt=Math.min(.05,(now-last)/1000); last=now;
+  if(playing){turn=Math.min(360,turn+dt*30);if(turn>=360)playing=false;pose()}
+  orb.autoRotate=!still&&turn>=360; orb.update(); R.render(S,cam); requestAnimationFrame(frame);
+ };
+ requestAnimationFrame(frame);
+ window.claude?.hot?.snapshot?.(()=>({turn:String(turn),teeth:$('teeth').value,gap:$('gap').value,view:document.querySelector('[name=view]:checked').value,axes:[0,1,2].map(i=>$('ax'+i).checked),playing}));
+};
+const boot=d=>{try{start(d||{})}catch(e){$('msg').hidden=false;$('msg').textContent='The 3D view could not start. Try reloading, or check that WebGL is turned on in this browser.';console.error(e)}};
+const hot=window.claude?.hot;
+hot?.ready?hot.ready(boot):boot(hot?.data);
+}
+</script></body></html>
